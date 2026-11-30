@@ -1821,6 +1821,10 @@ class TpuRoutedExperts(RoutedExperts):
         )
         self.register_buffer("_ep_local_rank", rank_buf, persistent=False)
         dispatcher.bind_ep_rank_holder(self)
+        # Preset the fused-gather flag `_forward_ep` selects for an explicit
+        # Ring-of-Experts transport, so its forward does not store it.
+        if ep_transport == "ring_of_experts":
+          self._set_roe_fused_gmm(True)
         if isinstance(dispatcher, TpuAllToAllTokenDispatcher) and not getattr(
             self.inner_experts, "use_pallas_grouped_mm", False
         ):
@@ -1876,13 +1880,19 @@ class TpuRoutedExperts(RoutedExperts):
     if not isinstance(self.token_dispatcher, TpuAllToAllTokenDispatcher):
       return
     supports = getattr(self.inner_experts, "supports_roe_fused_gmm", None)
-    self.token_dispatcher.roe_fused_gmm = bool(
+    fused = bool(
         allowed
         and self.roe_fused_w13_gather
         and self.scale_before_down_proj
         and supports is not None
         and supports()
     )
+    # Write only on a change: inside a scan body (`compile.use_scan_layers`)
+    # an attribute store on the dispatcher is a side effect on state outside
+    # the body, which Dynamo refuses. `parallelize` presets the EP value so
+    # the traced forward finds it already set.
+    if getattr(self.token_dispatcher, "roe_fused_gmm", False) != fused:
+      self.token_dispatcher.roe_fused_gmm = fused
 
   def _ep_num_chunks(self, num_tokens: int, ep_size: int) -> int:
     """Returns the token chunks for a TPU EP forward of ``num_tokens`` tokens.
