@@ -496,11 +496,17 @@ class TpuGraphTrainer(GraphTrainer):
         else:
             global_avg_loss = global_max_loss = float(loss.detach().item())
 
+        # Read only on logging steps, so other steps add no device-to-host sync.
+        grad_norm = self._last_grad_norm
+        if isinstance(grad_norm, DTensor):
+            # Reduce it across the mesh, as dist_utils.clip_grad_norm_ does.
+            grad_norm = grad_norm.full_tensor()
+
         self.metrics_processor.log(
             self.step,
             global_avg_loss,
             global_max_loss,
-            0.0,
+            float(grad_norm.item()),
             extra_metrics={"lr": lr, "n_tokens_seen": self.ntokens_seen},
         )
 
@@ -723,6 +729,7 @@ class TpuGraphTrainer(GraphTrainer):
 
         outputs = self._pop_ep_drop_stat_outputs(outputs)
         self.last_loss_metrics = outputs.loss_metrics
+        self._last_grad_norm = outputs.grad_norm
         if self._collect_moe_routing_metrics:
             set_moe_routing_metric_tensors([model], list(outputs.routing_metrics))
 
@@ -827,6 +834,9 @@ class FwdBwdAdamWOutputs(NamedTuple):
     routing_metrics: Sequence[torch.Tensor]
     # The loss function's metrics (``{}`` for the built-in losses).
     loss_metrics: Any
+    # Total L2 norm of the gradients before clipping, as the out-of-graph
+    # optimizer path logs it. A DTensor when the gradients are DTensors.
+    grad_norm: torch.Tensor
 
 
 def _make_fwd_bwd_adamw_fn(
@@ -875,11 +885,14 @@ def _make_fwd_bwd_adamw_fn(
             loss, zip(param_fqns, canonical_params, strict=True)
         )
 
+        # Computed even without clipping, so the trainer can log it. FSDP grads
+        # are DTensors, so DTensor combines the per-shard norms across the
+        # mesh: this is the global norm, not the local shard's.
+        total_norm = torch.linalg.vector_norm(
+            torch.stack([torch.linalg.vector_norm(g) for g in grads]),
+            2.0,
+        )
         if max_norm is not None and max_norm > 0.0:
-            total_norm = torch.linalg.vector_norm(
-                torch.stack([torch.linalg.vector_norm(g) for g in grads]),
-                2.0,
-            )
             clip_coef = max_norm / (total_norm + _GRAD_CLIP_EPS)
             clip_coef_clamped = torch.clamp(clip_coef, max=_GRAD_CLIP_MAX_SCALE)
             grads = tuple(g * clip_coef_clamped for g in grads)
@@ -918,6 +931,7 @@ def _make_fwd_bwd_adamw_fn(
             new_steps[0],
             routing_metrics,
             loss_metrics,
+            total_norm.detach(),
         )
 
     return fwd_bwd_adamw
