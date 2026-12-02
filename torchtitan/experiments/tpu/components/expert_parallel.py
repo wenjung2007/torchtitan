@@ -30,10 +30,17 @@ def use_expert_parallel(
     ep_transport: str | None = None,
     scale_before_down_proj: bool | None = None,
     ep_capacity_factor: float | None = None,
+    ep_overflow_mode: str | None = None,
+    ep_overflow_retry: bool | None = None,
+    ep_exclude_padding: bool | None = None,
     num_token_chunks: int | None = None,
     max_inflight_chunks: int | None = None,
     accumulate_chunk_weight_grads_fp32: bool | None = None,
     paired_grouped_mm: bool | None = None,
+    roe_window_routing: bool | None = None,
+    roe_save_routing_metadata: bool | None = None,
+    roe_reduce_block_size: int | None = None,
+    roe_fused_w13_gather: bool | None = None,
 ) -> None:
   """Configures a MoE model config for expert parallelism on TPU.
 
@@ -70,6 +77,19 @@ def use_expert_parallel(
       rounded up to a multiple of 1024 (the all-gather and reduce-scatter
       stay full size). ``None`` preserves any factor set on the dispatcher
       (default ``None``, dropless worst-case buffer).
+    ep_overflow_mode: Optional ``"drop"`` or ``"chunked"``: what happens
+      to routes past ``ep_capacity_factor``'s capacity. ``"chunked"`` runs
+      them in extra capacity-sized windows (Ring-of-Experts only), so no
+      route is dropped. ``None`` keeps the dispatcher's mode (``"drop"``).
+    ep_overflow_retry: Optional override for the dispatchers'
+      ``ep_overflow_retry``: with ``"drop"`` and a capacity factor,
+      ``TpuGraphTrainer`` re-runs every micro-batch that dropped a route with a
+      dropless program and keeps only that run's gradients. ``None`` keeps the
+      dispatcher's setting (off).
+    ep_exclude_padding: Optional override for the model config's
+      ``ep_exclude_padding`` (Qwen3.5: ``~padding_mask`` becomes the MoE
+      ``token_mask``, so padding takes no EP capacity). Applied at any EP
+      degree, to model configs that have the field.
     num_token_chunks: Optional override for the number of sequence chunks per
       MoE layer on ``TpuRoutedExperts``.
     max_inflight_chunks: Optional override for the maximum simultaneously live
@@ -82,6 +102,10 @@ def use_expert_parallel(
       choice. The paired kernel skips rows past the routed count like the
       unpaired ones, so it is safe on EP's static-size receive buffers.
   """
+  if ep_exclude_padding is not None and hasattr(
+      model_config, "ep_exclude_padding"
+  ):
+    model_config.ep_exclude_padding = ep_exclude_padding
   if ep_degree > 1:
     # TpuRoutedExperts binds the EP rank buffer in `parallelize`.
     for _, experts, parent, field_name in list(
@@ -111,6 +135,8 @@ def use_expert_parallel(
         ep_experts.accumulate_chunk_weight_grads_fp32 = (
             accumulate_chunk_weight_grads_fp32
         )
+      if roe_fused_w13_gather is not None:
+        ep_experts.roe_fused_w13_gather = roe_fused_w13_gather
       # Routing weights before W2 pass `row_scale_R`, which only the Pallas
       # grouped matmuls accept (stock `GroupedExperts` has no such argument).
       # Fail at config time, not in the first forward, and leave the kernel
@@ -151,6 +177,16 @@ def use_expert_parallel(
         derive_kwargs = {"ep_transport": chosen_transport}
         if ep_capacity_factor is not None:
           derive_kwargs["ep_capacity_factor"] = ep_capacity_factor
+        if ep_overflow_mode is not None:
+          derive_kwargs["ep_overflow_mode"] = ep_overflow_mode
+        if ep_overflow_retry is not None:
+          derive_kwargs["ep_overflow_retry"] = ep_overflow_retry
+        if roe_window_routing is not None:
+          derive_kwargs["roe_window_routing"] = roe_window_routing
+        if roe_save_routing_metadata is not None:
+          derive_kwargs["roe_save_routing_metadata"] = roe_save_routing_metadata
+        if roe_reduce_block_size is not None:
+          derive_kwargs["roe_reduce_block_size"] = roe_reduce_block_size
         ep_dispatcher = torchtitan.config.derive(
             dispatcher,
             TpuAllToAllTokenDispatcher.Config,

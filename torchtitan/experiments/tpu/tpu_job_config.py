@@ -51,12 +51,35 @@ class TPUConfig:
   ] | None = None
   ep_scale_before_down_proj: bool | None = None
   ep_capacity_factor: float | None = None
+  # `ep_overflow_mode`: "drop" (the dispatcher default) drops routes past the
+  # capacity; "chunked" runs them in extra capacity-sized windows inside a
+  # while loop that runs zero iterations without overflow, so nothing is
+  # dropped (ring_of_experts only). None keeps the dispatcher's mode.
+  ep_overflow_mode: Literal["drop", "chunked"] | None = None
+  # `ep_overflow_retry`: with "drop" and a capacity factor, TpuGraphTrainer
+  # re-runs any micro-batch that dropped a route on some rank with a second,
+  # lazily compiled dropless program and keeps only that run's gradients
+  # (MaxText's `retry_when_tokens_dropped`). Costs one scalar all-reduce and
+  # host sync per micro-batch; the dropless cost is paid only on overflow.
+  ep_overflow_retry: bool | None = None
+  # `ep_exclude_padding`: Qwen3.5 only. Passes `~padding_mask` from the batch
+  # as the MoE `token_mask`, so padding tokens route to no expert (zero weight,
+  # no expert-buffer slot) and never consume EP capacity. Callers that pass
+  # `token_mask` themselves (the verl plugin) do not need it.
+  ep_exclude_padding: bool | None = None
   ep_token_chunks: int | None = None
   ep_max_inflight_chunks: int | None = None
   # False sums each layer's cross-chunk expert dWeights in BF16 instead of FP32.
   ep_chunk_dw_fp32: bool | None = None
   # False switches paired W1+W3 Pallas grouped matmuls to unpaired under EP.
   ep_paired_grouped_mm: bool | None = None
+  # Ring-of-Experts options: compute routing tables over this rank's [cap]
+  # window only, include them in the `moe.roe_routing` save region, override
+  # the gather-reduce token block size, and fuse the dispatch gather into W1/W3.
+  ep_roe_window_routing: bool | None = None
+  ep_roe_save_routing_metadata: bool | None = None
+  ep_roe_reduce_block_size: int | None = None
+  ep_roe_fused_w13_gather: bool | None = None
 
 
 TpuTrainerCompileMode = Literal["layer", "fullgraph", "whole", "block"]
