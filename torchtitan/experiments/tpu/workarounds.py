@@ -286,6 +286,10 @@ def use_tokamax_splash_attention_patch(model: nn.Module, sa_config: Any) -> None
         "kernel's default tiling.", type(sa_config).__name__,
     )
   TokamaxConfig.update(**_tokamax_values)
+  # [wenjung scan patch] the forward (TT_SPLASH_USE_TOKAMAX=1) overrides these from the env; apply that now, outside
+  # any trace, so the traced update is a no-op under scan.
+  from torchtitan.experiments.tpu.kernels.tokamax_splash_attention import pre_apply_env_tokamax_config  # pylint: disable=g-import-not-at-top
+  pre_apply_env_tokamax_config()
   logger.info(
       "Tokamax splash: applied %s",
       {k: v for k, v in _tokamax_values.items() if v is not None},

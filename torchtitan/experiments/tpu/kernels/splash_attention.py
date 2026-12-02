@@ -803,46 +803,7 @@ class SplashAttention(nn.Module):
     if os.environ.get("TT_SPLASH_USE_TOKAMAX", "0") == "1":
       from torchtitan.experiments.tpu.kernels import tokamax_splash_attention  # pylint: disable=g-import-not-at-top
 
-      tk_block = block or int(os.environ.get("TT_SPLASH_MAX_BLOCK", "2048"))
-      tk_block = min(tk_block, seq_len)
-      tk_bq = min(
-          int(os.environ.get("TT_SPLASH_BLOCK_Q", str(tk_block))), seq_len
-      )
-      tk_bkv = min(
-          int(os.environ.get("TT_SPLASH_BLOCK_KV", str(tk_block))), seq_len
-      )
-      tk_comp = min(
-          tk_bkv, int(os.environ.get("TT_SPLASH_MAX_COMPUTE_BLOCK", "1024"))
-      )
-      tk_bq_dkv = min(
-          int(os.environ.get("TT_SPLASH_BLOCK_Q_DKV", str(tk_bkv))), seq_len
-      )
-      tk_bkv_dkv = int(os.environ.get("TT_SPLASH_BLOCK_KV_DKV", str(tk_bkv)))
-      if tk_bkv_dkv <= 0 or seq_len % tk_bkv_dkv != 0:
-        tk_bkv_dkv = tk_bkv
-      tk_dkv_comp = min(
-          tk_bkv_dkv,
-          int(os.environ.get("TT_SPLASH_DKV_COMPUTE_BLOCK", str(tk_comp))),
-      )
-      tk_layout = os.environ.get("TT_TOKAMAX_LAYOUT", "HEAD_DIM_MINOR")
-      tokamax_splash_attention.TokamaxConfig.update(
-          block_q=tk_bq,
-          block_kv=tk_bkv,
-          block_dkv=tk_bq_dkv,
-          block_kv_compute=tk_comp,
-          block_q_dkv=tk_bq_dkv,
-          block_kv_dkv=tk_bkv_dkv,
-          block_kv_dkv_compute=tk_dkv_comp,
-          q_layout=tk_layout,
-          k_layout=tk_layout,
-          v_layout=tk_layout,
-          use_fused_bwd_kernel=True,
-          use_vmap_bwd=os.environ.get("TT_SPLASH_VMAP_BWD", "0") == "1",
-          num_stacked_q_heads=int(os.environ.get("TT_TOKAMAX_STACKED_Q", "4")),
-          use_batch_loop_fwd=os.environ.get("TT_TOKAMAX_BATCH_LOOP_FWD", "0")
-          == "1",
-          use_transposed_bwd=os.environ.get("TT_TOKAMAX_TBWD", "0") == "1",
-      )
+      tokamax_splash_attention.TokamaxConfig.update(**tokamax_env_config(seq_len, block))
       eff_window = self.local_window_size
       max_doc_len = int(os.environ.get("TT_SPLASH_MAX_DOC_LEN", "0"))
       if (
@@ -951,3 +912,50 @@ class SplashAttention(nn.Module):
     if q_is_dt:
       out = DTensor.from_local(out, q_mesh, q_placements)
     return out
+
+def tokamax_env_config(seq_len, block=None):
+  """[wenjung scan patch] TokamaxConfig values from the TT_SPLASH_* / TT_TOKAMAX_* env (formerly inline in forward).
+
+  Shared by the forward and by the setup-time pre-apply, so under scan the traced forward's update() is a no-op
+  (dynamo refuses class-attribute mutation inside the scan higher-order op).
+  """
+  tk_block = block or int(os.environ.get("TT_SPLASH_MAX_BLOCK", "2048"))
+  tk_block = min(tk_block, seq_len)
+  tk_bq = min(
+      int(os.environ.get("TT_SPLASH_BLOCK_Q", str(tk_block))), seq_len
+  )
+  tk_bkv = min(
+      int(os.environ.get("TT_SPLASH_BLOCK_KV", str(tk_block))), seq_len
+  )
+  tk_comp = min(
+      tk_bkv, int(os.environ.get("TT_SPLASH_MAX_COMPUTE_BLOCK", "1024"))
+  )
+  tk_bq_dkv = min(
+      int(os.environ.get("TT_SPLASH_BLOCK_Q_DKV", str(tk_bkv))), seq_len
+  )
+  tk_bkv_dkv = int(os.environ.get("TT_SPLASH_BLOCK_KV_DKV", str(tk_bkv)))
+  if tk_bkv_dkv <= 0 or seq_len % tk_bkv_dkv != 0:
+    tk_bkv_dkv = tk_bkv
+  tk_dkv_comp = min(
+      tk_bkv_dkv,
+      int(os.environ.get("TT_SPLASH_DKV_COMPUTE_BLOCK", str(tk_comp))),
+  )
+  tk_layout = os.environ.get("TT_TOKAMAX_LAYOUT", "HEAD_DIM_MINOR")
+  return dict(
+      block_q=tk_bq,
+      block_kv=tk_bkv,
+      block_dkv=tk_bq_dkv,
+      block_kv_compute=tk_comp,
+      block_q_dkv=tk_bq_dkv,
+      block_kv_dkv=tk_bkv_dkv,
+      block_kv_dkv_compute=tk_dkv_comp,
+      q_layout=tk_layout,
+      k_layout=tk_layout,
+      v_layout=tk_layout,
+      use_fused_bwd_kernel=True,
+      use_vmap_bwd=os.environ.get("TT_SPLASH_VMAP_BWD", "0") == "1",
+      num_stacked_q_heads=int(os.environ.get("TT_TOKAMAX_STACKED_Q", "4")),
+      use_batch_loop_fwd=os.environ.get("TT_TOKAMAX_BATCH_LOOP_FWD", "0")
+      == "1",
+      use_transposed_bwd=os.environ.get("TT_TOKAMAX_TBWD", "0") == "1",
+  )
