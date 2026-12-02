@@ -80,6 +80,10 @@ class TPUConfig:
   ep_roe_save_routing_metadata: bool | None = None
   ep_roe_reduce_block_size: int | None = None
   ep_roe_fused_w13_gather: bool | None = None
+  # Opt in to expert parallelism together with context parallelism under
+  # `--compile.use-scan-layers`. `check_scan_expert_parallel` refuses the
+  # combination by default because it has not been run end to end yet.
+  scan_allow_ep_cp: bool = False
 
 
 TpuTrainerCompileMode = Literal["layer", "fullgraph", "whole", "block"]
